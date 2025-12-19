@@ -1,0 +1,982 @@
+<script>
+  // ============================================
+  // CONFIGURACIÓN Y ESTADO GLOBAL (GitHub-ready)
+  // ============================================
+
+  const STORAGE_KEYS = {
+    config: "portfolio_config_v1",
+    projects: "portfolio_projects_v1"
+  };
+
+  const defaultConfig = {
+    background_color: "#0f172a",
+    card_color: "#1e293b",
+    text_color: "#e2e8f0",
+    primary_action_color: "#3b82f6",
+    secondary_action_color: "#64748b",
+    font_family: "Inter",
+    font_size: 16,
+    portfolio_title: "Portafolio",
+    portfolio_subtitle: "Arquitecto | Diseño BIM",
+    projects_section_title: "Proyectos",
+    add_project_button: "+ Nuevo Proyecto",
+    empty_state_message: "Comienza agregando tu primer proyecto",
+    form_title: "Agregar Nuevo Proyecto",
+    save_button_text: "Guardar Proyecto",
+    cancel_button_text: "Cancelar",
+    projects_json: "[]",
+    edit_password: "admin123"
+  };
+
+  let appState = {
+    projects: [],
+    isViewOnlyMode: false,
+    isEditMode: false,
+    currentTab: "informacion",
+    selectedProject: null,
+    editingProject: null
+  };
+
+  // ============================================
+  // CONFIG + STORAGE (reemplaza elementSdk)
+  // ============================================
+
+  function loadConfigFromStorage() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.config);
+      if (!raw) return { ...defaultConfig };
+      const parsed = JSON.parse(raw);
+      return { ...defaultConfig, ...(parsed || {}) };
+    } catch (e) {
+      return { ...defaultConfig };
+    }
+  }
+
+  let currentConfig = loadConfigFromStorage();
+
+  function getConfig() {
+    return currentConfig || defaultConfig;
+  }
+
+  function setConfig(updates = {}) {
+    currentConfig = { ...getConfig(), ...(updates || {}) };
+    try {
+      localStorage.setItem(STORAGE_KEYS.config, JSON.stringify(currentConfig));
+    } catch (e) {}
+    applyConfigStyles();
+    refreshEditUI();
+  }
+
+  // ============================================
+  // PROJECTS + STORAGE (reemplaza dataSdk)
+  // ============================================
+
+  function normalizeProjects(list) {
+    const arr = Array.isArray(list) ? list : [];
+    return arr.map((p, idx) => {
+      const backendId =
+        p.__backendId ||
+        p.id ||
+        p._id ||
+        p.recordId ||
+        p.key ||
+        `p_${idx}_${(p.nombre || "").slice(0, 10)}`;
+
+      return { ...p, __backendId: String(backendId) };
+    });
+  }
+
+  function ensureProjectIds(projects) {
+    return (projects || []).map((p, idx) => {
+      const hasId = p.__backendId && String(p.__backendId).trim().length > 0;
+      return {
+        ...p,
+        __backendId: hasId ? p.__backendId : `vo_${idx}_${(p.nombre || "").slice(0, 10)}`
+      };
+    });
+  }
+
+  function loadProjectsFromStorage() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.projects);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return normalizeProjects(ensureProjectIds(Array.isArray(parsed) ? parsed : []));
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveProjectsToStorage(projects) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.projects, JSON.stringify(projects || []));
+    } catch (e) {}
+  }
+
+  function saveProjectsSnapshotToConfig(projects) {
+    // En GitHub: snapshot real = localStorage (no elementSdk)
+    saveProjectsToStorage(projects || []);
+    // Opcional: también guardamos un "snapshot" comprimido en config
+    try {
+      setConfig({ projects_json: JSON.stringify(compactProjects(projects || [])) });
+    } catch (e) {}
+  }
+
+  // ============================================
+  // MODO EDICIÓN / VIEW-ONLY
+  // ============================================
+
+  function refreshEditUI() {
+    const canEdit = appState.isEditMode && !appState.isViewOnlyMode;
+
+    const headerActions = document.getElementById("headerActions");
+    const editTitleBtn = document.getElementById("editHeaderTitleBtn");
+    const editSubtitleBtn = document.getElementById("editHeaderSubtitleBtn");
+
+    if (headerActions) headerActions.classList.toggle("hidden", !canEdit);
+    if (editTitleBtn) editTitleBtn.classList.toggle("hidden", !canEdit);
+    if (editSubtitleBtn) editSubtitleBtn.classList.toggle("hidden", !canEdit);
+  }
+
+  function recomputeEditMode() {
+    const urlParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.slice(1));
+    const editParam = urlParams.get("edit") || hashParams.get("edit");
+
+    const cfg = getConfig();
+    const correctPassword = (cfg && cfg.edit_password) ? cfg.edit_password : defaultConfig.edit_password;
+
+    appState.isEditMode = (editParam === correctPassword);
+    refreshEditUI();
+  }
+
+  function checkViewOnlyMode() {
+    const urlParams = new URLSearchParams(window.location.search);
+    appState.isViewOnlyMode = urlParams.get("view") === "only";
+
+    const dataParam = urlParams.get("data");
+    if (!appState.isViewOnlyMode) return;
+
+    if (dataParam && dataParam.trim().length > 0) {
+      let payload = dataParam;
+      try { payload = decodeURIComponent(dataParam); } catch (e) {}
+
+      try {
+        appState.projects = decodeProjectsFromUrlParam(payload);
+      } catch (e) {
+        appState.projects = [];
+      }
+    } else {
+      appState.projects = [];
+    }
+  }
+
+  // ============================================
+  // UTILIDADES (se mantienen)
+  // ============================================
+
+  function compactProjects(projects) {
+    return (projects || []).map(p => ({
+      id: p.__backendId || "",
+      n: p.nombre || "",
+      t: p.tipo || "",
+      u: p.ubicacion || "",
+      a: p.anio || "",
+      ar: p.area || "",
+      e: p.estado || "",
+      r: p.rol || "",
+      h: p.herramientas || "",
+      s: p.resumen || "",
+      d1: p.decision1 || "",
+      d2: p.decision2 || "",
+      d3: p.decision3 || "",
+      i: p.imagenPortada || "",
+      rr: p.renders || "",
+      rc: p.rendersCaptions || "",
+      pp: p.plantas || "",
+      pc: p.plantasCaptions || ""
+    }));
+  }
+
+  function expandProjects(compact) {
+    return (compact || []).map(p => ({
+      __backendId: p.id,
+      nombre: p.n,
+      tipo: p.t,
+      ubicacion: p.u,
+      anio: p.a,
+      area: p.ar,
+      estado: p.e,
+      rol: p.r,
+      herramientas: p.h,
+      resumen: p.s,
+      decision1: p.d1,
+      decision2: p.d2,
+      decision3: p.d3,
+      imagenPortada: p.i,
+      renders: p.rr,
+      rendersCaptions: p.rc,
+      plantas: p.pp,
+      plantasCaptions: p.pc
+    }));
+  }
+
+  function safeParseProjects(projectsJson) {
+    try {
+      if (!projectsJson || projectsJson === "[]") return [];
+      const parsed = JSON.parse(projectsJson);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  // LZ simple para URLs (se mantiene)
+  function compressLZ(str) {
+    const dict = {};
+    let data = (str + "").split("");
+    const out = [];
+    let currChar, phrase = data[0], code = 256;
+
+    for (let i = 1; i < data.length; i++) {
+      currChar = data[i];
+      if (dict[phrase + currChar] != null) {
+        phrase += currChar;
+      } else {
+        out.push(phrase.length > 1 ? dict[phrase] : phrase.charCodeAt(0));
+        dict[phrase + currChar] = code;
+        code++;
+        phrase = currChar;
+      }
+    }
+    out.push(phrase.length > 1 ? dict[phrase] : phrase.charCodeAt(0));
+
+    let binary = "";
+    for (let i = 0; i < out.length; i++) binary += String.fromCharCode(out[i]);
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function decompressLZ(compressed) {
+    try {
+      const b64 = compressed.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((compressed.length + 3) % 4);
+      const binary = atob(b64);
+      const data = [];
+      for (let i = 0; i < binary.length; i++) data.push(binary.charCodeAt(i));
+
+      const dict = {};
+      let currChar = String.fromCharCode(data[0]), oldPhrase = currChar, out = [currChar], code = 256, phrase;
+
+      for (let i = 1; i < data.length; i++) {
+        const currCode = data[i];
+        if (currCode < 256) {
+          phrase = String.fromCharCode(data[i]);
+        } else {
+          phrase = dict[currCode] ? dict[currCode] : (oldPhrase + currChar);
+        }
+        out.push(phrase);
+        currChar = phrase.charAt(0);
+        dict[code] = oldPhrase + currChar;
+        code++;
+        oldPhrase = phrase;
+      }
+      return out.join("");
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function encodeProjectsToUrlParam(projects) {
+    try {
+      const json = JSON.stringify(compactProjects(projects || []));
+      return compressLZ(json);
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function decodeProjectsFromUrlParam(payload) {
+    try {
+      if (!payload) return [];
+
+      const jsonLZ = decompressLZ(payload);
+      if (jsonLZ) {
+        const parsed = JSON.parse(jsonLZ);
+        if (Array.isArray(parsed)) return ensureProjectIds(expandProjects(parsed));
+      }
+
+      const b64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+      const padded = b64 + "===".slice((b64.length + 3) % 4);
+      const jsonB64 = atob(padded);
+      const parsedB64 = JSON.parse(jsonB64);
+      if (Array.isArray(parsedB64)) return ensureProjectIds(expandProjects(parsedB64));
+
+      const parsedJson = JSON.parse(payload);
+      if (Array.isArray(parsedJson)) return ensureProjectIds(expandProjects(parsedJson));
+
+      return [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function showToast(message) {
+    const config = getConfig();
+    const toast = document.createElement("div");
+    toast.className = "toast";
+    toast.style.backgroundColor = config.card_color;
+    toast.style.color = config.text_color;
+    toast.style.fontSize = `${config.font_size * 0.9}px`;
+    toast.textContent = message;
+
+    document.body.appendChild(toast);
+
+    setTimeout(() => {
+      toast.style.opacity = "0";
+      setTimeout(() => {
+        if (toast.parentNode) document.body.removeChild(toast);
+      }, 300);
+    }, 3000);
+  }
+
+  function escapeHtml(text) {
+    const div = document.createElement("div");
+    div.textContent = text ?? "";
+    return div.innerHTML;
+  }
+
+  function safeTextarea(text = "") {
+    return String(text).replace(/<\/textarea/gi, "<\\/textarea");
+  }
+
+  function removeClosestBackdrop(el) {
+    const backdrop =
+      el.closest(".modal-backdrop") ||
+      el.closest(".delete-confirm-backdrop") ||
+      el.closest(".image-modal-backdrop");
+    if (backdrop && backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+  }
+
+  // ============================================
+  // RENDER DE UI
+  // ============================================
+
+  function applyConfigStyles() {
+    const config = getConfig();
+    const customFont = config.font_family;
+    const baseSize = config.font_size;
+
+    document.body.style.fontFamily = `${customFont}, Inter, sans-serif`;
+    document.body.style.backgroundColor = config.background_color;
+    document.body.style.fontSize = `${baseSize}px`;
+
+    const app = document.getElementById("app");
+    if (app) {
+      app.style.backgroundColor = config.background_color;
+      app.style.color = config.text_color;
+    }
+
+    const header = document.getElementById("header");
+    if (header) {
+      header.style.background = `linear-gradient(135deg, ${config.card_color} 0%, ${config.background_color} 100%)`;
+      header.style.borderColor = config.primary_action_color;
+    }
+
+    const headerTitle = document.getElementById("headerTitle");
+    if (headerTitle) {
+      headerTitle.textContent = config.portfolio_title;
+      headerTitle.style.fontSize = `${baseSize * 2.5}px`;
+      headerTitle.style.color = config.text_color;
+    }
+
+    const headerSubtitle = document.getElementById("headerSubtitle");
+    if (headerSubtitle) {
+      headerSubtitle.textContent = config.portfolio_subtitle;
+      headerSubtitle.style.fontSize = `${baseSize}px`;
+      headerSubtitle.style.color = config.primary_action_color;
+    }
+
+    const projectsSectionTitle = document.getElementById("projectsSectionTitle");
+    if (projectsSectionTitle) {
+      projectsSectionTitle.textContent = config.projects_section_title;
+      projectsSectionTitle.style.fontSize = `${baseSize * 1.5}px`;
+      projectsSectionTitle.style.color = config.text_color;
+    }
+
+    const addBtn = document.getElementById("addProjectBtn");
+    if (addBtn) {
+      addBtn.textContent = config.add_project_button;
+      addBtn.style.fontSize = `${baseSize * 0.9}px`;
+    }
+  }
+
+  function updateProjectsGrid() {
+    const grid = document.getElementById("projectsGrid");
+    if (!grid) return;
+
+    const config = getConfig();
+    const projects = appState.projects || [];
+
+    if (projects.length === 0) {
+      grid.innerHTML = `
+        <div class="text-center py-20" style="grid-column: 1 / -1;">
+          <svg class="mx-auto mb-4" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="${config.secondary_action_color}" stroke-width="1.5">
+            <path d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
+          </svg>
+          <p style="font-size: ${config.font_size * 1.1}px; color: ${config.secondary_action_color};">
+            ${config.empty_state_message}
+          </p>
+        </div>
+      `;
+      return;
+    }
+
+    grid.innerHTML = projects.map(project => `
+      <div class="project-card rounded-lg overflow-hidden cursor-pointer"
+           style="background-color: ${config.card_color};"
+           data-project-id="${project.__backendId}">
+        ${project.imagenPortada ? `
+          <img src="${project.imagenPortada}"
+               alt="${escapeHtml(project.nombre)}"
+               loading="lazy"
+               decoding="async"
+               style="width: 100%; height: 12rem; object-fit: cover;"
+               onerror="this.style.display='none'">
+        ` : `
+          <div style="width: 100%; height: 12rem; display: flex; align-items: center; justify-content: center; background-color: ${config.background_color};">
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="${config.secondary_action_color}" stroke-width="1.5">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+              <circle cx="8.5" cy="8.5" r="1.5"/>
+              <polyline points="21 15 16 10 5 21"/>
+            </svg>
+          </div>
+        `}
+        <div class="p-5">
+          <h3 class="font-semibold mb-2" style="font-size: ${config.font_size * 1.2}px; color: ${config.text_color};">
+            ${escapeHtml(project.nombre)}
+          </h3>
+          <div class="space-y-1 mb-3" style="font-size: ${config.font_size * 0.85}px; color: ${config.secondary_action_color};">
+            <p>${escapeHtml(project.tipo)} • ${escapeHtml(project.ubicacion)}</p>
+            <p>${escapeHtml(project.anio)} • ${escapeHtml(project.area)}</p>
+          </div>
+          <span class="inline-block px-3 py-1 rounded-full"
+                style="background-color: ${config.primary_action_color}20; color: ${config.primary_action_color}; font-size: 0.75rem; font-weight: 500;">
+            ${escapeHtml(project.estado)}
+          </span>
+        </div>
+      </div>
+    `).join("");
+  }
+
+  // ============================================
+  // MODALES (tuyos: se mantienen casi iguales)
+  // ============================================
+
+  function closeAllModals() {
+    const modalContainer = document.getElementById("modalContainer");
+    if (modalContainer) modalContainer.innerHTML = "";
+    appState.selectedProject = null;
+    appState.editingProject = null;
+  }
+
+  function openAddModal() {
+    if (appState.projects.length >= 999) {
+      showToast("Has alcanzado el límite máximo de 999 proyectos.");
+      return;
+    }
+
+    const config = getConfig();
+    const modalHTML = `
+      <div class="modal-backdrop fixed inset-0 flex items-center justify-center z-50"
+           style="background-color: rgba(0,0,0,0.7);">
+        <div class="w-full max-w-3xl m-4 rounded-xl shadow-2xl"
+             style="max-height: 90%; overflow-y: auto; background-color: ${config.card_color};">
+          <div class="px-6 py-4 border-b flex justify-between items-center"
+               style="background-color: ${config.card_color}; border-color: ${config.secondary_action_color}40; position: sticky; top: 0; z-index: 10;">
+            <h3 class="font-semibold" style="font-size: ${config.font_size * 1.5}px; color: ${config.text_color};">
+              ${config.form_title}
+            </h3>
+            <button class="modal-close-btn" style="color: ${config.secondary_action_color}; font-size: 2rem; line-height: 1;">×</button>
+          </div>
+
+          <form id="addProjectForm" class="p-6 space-y-4">
+            <div>
+              <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">
+                Nombre del proyecto *
+              </label>
+              <input type="text" name="nombre" required class="w-full px-4 py-2 rounded-lg border"
+                     style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px;"
+                     placeholder="Ej: Residencia Moderna">
+            </div>
+
+            <div class="grid gap-4" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));">
+              <div>
+                <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Tipo *</label>
+                <input type="text" name="tipo" required class="w-full px-4 py-2 rounded-lg border"
+                       style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px;"
+                       placeholder="Ej: Vivienda unifamiliar">
+              </div>
+              <div>
+                <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Ubicación *</label>
+                <input type="text" name="ubicacion" required class="w-full px-4 py-2 rounded-lg border"
+                       style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px;"
+                       placeholder="Ej: San José, CR">
+              </div>
+            </div>
+
+            <div class="grid gap-4" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));">
+              <div>
+                <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Año *</label>
+                <input type="text" name="anio" required class="w-full px-4 py-2 rounded-lg border"
+                       style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px;"
+                       placeholder="2025">
+              </div>
+              <div>
+                <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Área (m²) *</label>
+                <input type="text" name="area" required class="w-full px-4 py-2 rounded-lg border"
+                       style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px;"
+                       placeholder="250 m²">
+              </div>
+              <div>
+                <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Estado *</label>
+                <select name="estado" required class="w-full px-4 py-2 rounded-lg border"
+                        style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px;">
+                  <option value="Concepto">Concepto</option>
+                  <option value="Anteproyecto">Anteproyecto</option>
+                  <option value="Constructivo">Constructivo</option>
+                  <option value="Construido">Construido</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Rol *</label>
+              <input type="text" name="rol" required class="w-full px-4 py-2 rounded-lg border"
+                     style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px;"
+                     placeholder="Ej: Diseño arquitectónico, BIM">
+            </div>
+
+            <div>
+              <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Herramientas *</label>
+              <input type="text" name="herramientas" required class="w-full px-4 py-2 rounded-lg border"
+                     style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px;"
+                     placeholder="Ej: Revit, AutoCAD, Lumion">
+            </div>
+
+            <div>
+              <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Resumen (3-5 líneas) *</label>
+              <textarea name="resumen" required rows="4" class="w-full px-4 py-2 rounded-lg border"
+                        style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px; resize: none;"
+                        placeholder="Describe brevemente el proyecto..."></textarea>
+            </div>
+
+            <div>
+              <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Decisiones / Puntos Clave</label>
+              <textarea name="decision1" rows="2" class="w-full px-4 py-2 rounded-lg border mb-2"
+                        style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px; resize: none;"
+                        placeholder="Punto 1..."></textarea>
+              <textarea name="decision2" rows="2" class="w-full px-4 py-2 rounded-lg border mb-2"
+                        style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px; resize: none;"
+                        placeholder="Punto 2..."></textarea>
+              <textarea name="decision3" rows="2" class="w-full px-4 py-2 rounded-lg border"
+                        style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px; resize: none;"
+                        placeholder="Punto 3..."></textarea>
+            </div>
+
+            <div>
+              <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">URL imagen portada</label>
+              <input type="url" name="imagenPortada" class="w-full px-4 py-2 rounded-lg border"
+                     style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.9}px;"
+                     placeholder="https://...">
+            </div>
+
+            <div>
+              <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">URLs Renders (una por línea)</label>
+              <textarea name="renders" rows="3" class="w-full px-4 py-2 rounded-lg border"
+                        style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.85}px; resize: none; font-family: monospace;"></textarea>
+            </div>
+
+            <div>
+              <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Descripciones Renders (una por línea)</label>
+              <textarea name="rendersCaptions" rows="3" class="w-full px-4 py-2 rounded-lg border"
+                        style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.85}px; resize: none;"></textarea>
+            </div>
+
+            <div>
+              <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">URLs Plantas (una por línea)</label>
+              <textarea name="plantas" rows="3" class="w-full px-4 py-2 rounded-lg border"
+                        style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.85}px; resize: none; font-family: monospace;"></textarea>
+            </div>
+
+            <div>
+              <label class="block mb-2 font-medium" style="font-size: ${config.font_size * 0.9}px; color: ${config.text_color};">Descripciones Plantas (una por línea)</label>
+              <textarea name="plantasCaptions" rows="3" class="w-full px-4 py-2 rounded-lg border"
+                        style="background-color: ${config.background_color}; border-color: ${config.secondary_action_color}40; color: ${config.text_color}; font-size: ${config.font_size * 0.85}px; resize: none;"></textarea>
+            </div>
+
+            <div class="flex gap-3 pt-4">
+              <button type="submit" class="flex-1 px-6 py-3 rounded-lg font-medium transition-all"
+                      style="background-color: ${config.primary_action_color}; color: white; font-size: ${config.font_size * 0.9}px;">
+                ${config.save_button_text}
+              </button>
+              <button type="button" class="modal-close-btn px-6 py-3 rounded-lg font-medium transition-all"
+                      style="background-color: ${config.secondary_action_color}; color: white; font-size: ${config.font_size * 0.9}px;">
+                ${config.cancel_button_text}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("modalContainer").innerHTML = modalHTML;
+
+    setTimeout(() => {
+      const firstInput = document.querySelector('#addProjectForm input[name="nombre"]');
+      if (firstInput) firstInput.focus();
+    }, 100);
+  }
+
+  // --------------------------------------------
+  // Detalles + Edit modal: reutilizo TU lógica original
+  // (Para ahorrar espacio aquí, asumimos que en tu HTML
+  // ya existen openDetailModal, openEditModal, createTabContentHTML,
+  // switchTab, openImageModal, openHeaderEditModal, confirmDelete,
+  // generateViewOnlyLink, etc.)
+  //
+  // IMPORTANTE: abajo re-defino SOLO los handlers que antes usaban dataSdk/elementSdk
+  // --------------------------------------------
+
+  // ============================================
+  // HANDLERS (CRUD localStorage)
+  // ============================================
+
+  function newId() {
+    return `p_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  }
+
+  async function handleAddProjectSubmit(e) {
+    e.preventDefault();
+
+    const form = e.target;
+    const submitBtn = form.querySelector('[type="submit"]');
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Guardando...";
+
+    const formData = new FormData(form);
+
+    const projectData = {
+      __backendId: newId(),
+      nombre: formData.get("nombre"),
+      tipo: formData.get("tipo"),
+      ubicacion: formData.get("ubicacion"),
+      anio: formData.get("anio"),
+      rol: formData.get("rol"),
+      herramientas: formData.get("herramientas"),
+      area: formData.get("area"),
+      estado: formData.get("estado"),
+      resumen: formData.get("resumen"),
+      decision1: formData.get("decision1") || "",
+      decision2: formData.get("decision2") || "",
+      decision3: formData.get("decision3") || "",
+      imagenPortada: formData.get("imagenPortada") || "",
+      renders: formData.get("renders") || "",
+      plantas: formData.get("plantas") || "",
+      rendersCaptions: formData.get("rendersCaptions") || "",
+      plantasCaptions: formData.get("plantasCaptions") || "",
+      createdAt: new Date().toISOString()
+    };
+
+    const updated = normalizeProjects([...(appState.projects || []), projectData]);
+    appState.projects = updated;
+    saveProjectsSnapshotToConfig(updated);
+
+    closeAllModals();
+    updateProjectsGrid();
+    showToast("Proyecto agregado exitosamente");
+  }
+
+  async function handleEditProjectSubmit(e) {
+    e.preventDefault();
+    if (!appState.editingProject) return;
+
+    const form = e.target;
+    const submitBtn = form.querySelector('[type="submit"]');
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Actualizando...";
+
+    const formData = new FormData(form);
+    const id = appState.editingProject.__backendId;
+
+    const updatedProject = {
+      ...appState.editingProject,
+      nombre: formData.get("nombre"),
+      tipo: formData.get("tipo"),
+      ubicacion: formData.get("ubicacion"),
+      anio: formData.get("anio"),
+      rol: formData.get("rol"),
+      herramientas: formData.get("herramientas"),
+      area: formData.get("area"),
+      estado: formData.get("estado"),
+      resumen: formData.get("resumen"),
+      decision1: formData.get("decision1") || "",
+      decision2: formData.get("decision2") || "",
+      decision3: formData.get("decision3") || "",
+      imagenPortada: formData.get("imagenPortada") || "",
+      renders: formData.get("renders") || "",
+      plantas: formData.get("plantas") || "",
+      rendersCaptions: formData.get("rendersCaptions") || "",
+      plantasCaptions: formData.get("plantasCaptions") || ""
+    };
+
+    const next = (appState.projects || []).map(p => (p.__backendId === id ? updatedProject : p));
+    appState.projects = normalizeProjects(next);
+    saveProjectsSnapshotToConfig(appState.projects);
+
+    closeAllModals();
+    updateProjectsGrid();
+    showToast("Proyecto actualizado");
+  }
+
+  async function handleConfirmDelete(projectId) {
+    const next = (appState.projects || []).filter(p => p.__backendId !== projectId);
+    appState.projects = normalizeProjects(next);
+    saveProjectsSnapshotToConfig(appState.projects);
+
+    const backdrop = document.querySelector(".delete-confirm-backdrop");
+    if (backdrop && backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+
+    closeAllModals();
+    updateProjectsGrid();
+    showToast("Proyecto eliminado");
+  }
+
+  async function handleInlineEditSubmit(e) {
+    e.preventDefault();
+    if (!appState.selectedProject) return;
+
+    const form = e.target;
+    const submitBtn = form.querySelector('[type="submit"]');
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Guardando...";
+
+    const formData = new FormData(form);
+    const updatedProject = { ...appState.selectedProject };
+    for (const [key, value] of formData.entries()) updatedProject[key] = value;
+
+    appState.projects = (appState.projects || []).map(p =>
+      p.__backendId === updatedProject.__backendId ? updatedProject : p
+    );
+    appState.projects = normalizeProjects(appState.projects);
+    saveProjectsSnapshotToConfig(appState.projects);
+
+    removeClosestBackdrop(form);
+
+    appState.selectedProject = updatedProject;
+    const tabContent = document.getElementById("tabContent");
+    if (tabContent && typeof createTabContentHTML === "function") {
+      tabContent.innerHTML = createTabContentHTML(updatedProject, appState.currentTab, getConfig());
+    }
+
+    showToast("Cambios guardados");
+  }
+
+  async function handleHeaderEditSubmit(e) {
+    e.preventDefault();
+
+    const form = e.target;
+    const submitBtn = form.querySelector('[type="submit"]');
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Guardando...";
+
+    const formData = new FormData(form);
+    const updates = {};
+    for (const [key, value] of formData.entries()) updates[key] = value;
+
+    setConfig(updates);
+
+    removeClosestBackdrop(form);
+    showToast("Encabezado actualizado");
+  }
+
+  // ============================================
+  // EVENT DELEGATION (tu bloque original)
+  // ============================================
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      const imgBackdrop = document.querySelector(".image-modal-backdrop");
+      if (imgBackdrop && imgBackdrop.parentNode) {
+        imgBackdrop.parentNode.removeChild(imgBackdrop);
+        return;
+      }
+      const delBackdrop = document.querySelector(".delete-confirm-backdrop");
+      if (delBackdrop && delBackdrop.parentNode) {
+        delBackdrop.parentNode.removeChild(delBackdrop);
+        return;
+      }
+      const modalBackdrop = document.querySelector("#modalContainer .modal-backdrop");
+      if (modalBackdrop) {
+        closeAllModals();
+        return;
+      }
+    }
+  });
+
+  document.addEventListener("click", function (e) {
+    if (e.target.classList.contains("image-modal-backdrop") || e.target.classList.contains("image-modal-close")) {
+      removeClosestBackdrop(e.target);
+      return;
+    }
+
+    if (e.target.classList.contains("inline-edit-close-btn") || e.target.closest(".inline-edit-close-btn")) {
+      removeClosestBackdrop(e.target);
+      return;
+    }
+
+    if (e.target.classList.contains("header-edit-close-btn") || e.target.closest(".header-edit-close-btn")) {
+      removeClosestBackdrop(e.target);
+      return;
+    }
+
+    if (e.target.classList.contains("inline-edit-btn") || e.target.closest(".inline-edit-btn")) {
+      const btn = e.target.classList.contains("inline-edit-btn") ? e.target : e.target.closest(".inline-edit-btn");
+      const fieldGroup = btn.getAttribute("data-field-group");
+      if (fieldGroup && typeof startInlineEdit === "function") startInlineEdit(fieldGroup);
+      return;
+    }
+
+    if (e.target.classList.contains("modal-backdrop")) {
+      closeAllModals();
+      return;
+    }
+
+    if (e.target.classList.contains("modal-close-btn") || e.target.closest(".modal-close-btn")) {
+      closeAllModals();
+      return;
+    }
+
+    if (e.target.classList.contains("cancel-delete-btn") || e.target.closest(".cancel-delete-btn")) {
+      const backdrop = document.querySelector(".delete-confirm-backdrop");
+      if (backdrop && backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+      return;
+    }
+
+    if (e.target.classList.contains("confirm-delete-btn") || e.target.closest(".confirm-delete-btn")) {
+      const btn = e.target.classList.contains("confirm-delete-btn") ? e.target : e.target.closest(".confirm-delete-btn");
+      const projectId = btn.getAttribute("data-project-id");
+      if (projectId) handleConfirmDelete(projectId);
+      return;
+    }
+
+    if (e.target.classList.contains("tab-btn") || e.target.closest(".tab-btn")) {
+      const btn = e.target.classList.contains("tab-btn") ? e.target : e.target.closest(".tab-btn");
+      const tab = btn.getAttribute("data-tab");
+      if (tab && typeof switchTab === "function") switchTab(tab);
+      return;
+    }
+
+    if (e.target.classList.contains("image-preview-card") || e.target.closest(".image-preview-card")) {
+      const card = e.target.classList.contains("image-preview-card") ? e.target : e.target.closest(".image-preview-card");
+      const imageUrl = card.getAttribute("data-image-url");
+      const imageCaption = card.getAttribute("data-image-caption");
+      if (imageUrl && typeof openImageModal === "function") openImageModal(imageUrl, imageCaption || "");
+      return;
+    }
+
+    if (e.target.classList.contains("delete-project-btn") || e.target.closest(".delete-project-btn")) {
+      const btn = e.target.classList.contains("delete-project-btn") ? e.target : e.target.closest(".delete-project-btn");
+      const projectId = btn.getAttribute("data-project-id");
+      if (projectId && typeof confirmDelete === "function") confirmDelete(projectId);
+      return;
+    }
+
+    if (e.target.classList.contains("edit-project-btn") || e.target.closest(".edit-project-btn")) {
+      const btn = e.target.classList.contains("edit-project-btn") ? e.target : e.target.closest(".edit-project-btn");
+      const projectId = btn.getAttribute("data-project-id");
+      if (projectId && typeof openEditModal === "function") openEditModal(projectId);
+      return;
+    }
+
+    if (e.target.id === "copyLinkBtn" || e.target.closest("#copyLinkBtn")) {
+      if (typeof handleCopyLink === "function") handleCopyLink();
+      return;
+    }
+
+    if (e.target.id === "editHeaderTitleBtn" || e.target.closest("#editHeaderTitleBtn")) {
+      if (typeof openHeaderEditModal === "function") openHeaderEditModal("title");
+      return;
+    }
+
+    if (e.target.id === "editHeaderSubtitleBtn" || e.target.closest("#editHeaderSubtitleBtn")) {
+      if (typeof openHeaderEditModal === "function") openHeaderEditModal("subtitle");
+      return;
+    }
+
+    if (e.target.id === "addProjectBtn") {
+      openAddModal();
+      return;
+    }
+
+    if (e.target.id === "generateViewLinkBtn") {
+      if (typeof generateViewOnlyLink === "function") generateViewOnlyLink();
+      return;
+    }
+
+    if (e.target.classList.contains("project-card") || e.target.closest(".project-card")) {
+      const card = e.target.classList.contains("project-card") ? e.target : e.target.closest(".project-card");
+      const projectId = card.getAttribute("data-project-id");
+      if (projectId && !e.target.closest("button")) {
+        if (typeof openDetailModal === "function") openDetailModal(projectId);
+      }
+      return;
+    }
+  });
+
+  document.addEventListener("submit", function (e) {
+    if (e.target.id === "addProjectForm") return handleAddProjectSubmit(e);
+    if (e.target.id === "editProjectForm") return handleEditProjectSubmit(e);
+    if (e.target.id === "inlineEditForm") return handleInlineEditSubmit(e);
+    if (e.target.id === "headerEditForm") return handleHeaderEditSubmit(e);
+  });
+
+  // ============================================
+  // INICIALIZACIÓN (sin SDKs)
+  // ============================================
+
+  function bootstrap() {
+    checkViewOnlyMode();
+    recomputeEditMode();
+
+    applyConfigStyles();
+
+    // Si no es view-only, cargamos de localStorage
+    if (!appState.isViewOnlyMode) {
+      const stored = loadProjectsFromStorage();
+
+      // Si localStorage está vacío, intentamos cargar snapshot del config (por si migraste)
+      if (!stored || stored.length === 0) {
+        try {
+          const cfg = getConfig();
+          const snap = safeParseProjects(cfg.projects_json);
+          appState.projects = normalizeProjects(ensureProjectIds(expandProjects(snap)));
+        } catch (e) {
+          appState.projects = [];
+        }
+      } else {
+        appState.projects = stored;
+      }
+    } else {
+      // view-only ya viene de data= o vacío
+      appState.projects = normalizeProjects(ensureProjectIds(appState.projects || []));
+    }
+
+    updateProjectsGrid();
+    refreshEditUI();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootstrap);
+  } else {
+    bootstrap();
+  }
+</script>
